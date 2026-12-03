@@ -221,3 +221,15 @@ class TestRunSyncOsmNewFields:
 
         _, payload = stores_stub.updated[0]
         assert payload["specialties"] == ["used"]
+
+
+def test_location_in_ewkb_form_is_not_a_diff():
+    from pipeline.jobs.sync_osm import _compute_diff
+
+    existing = {
+        "location": "0101000020E61000004727A6666AED53C05510A8A388B24540",
+        "lat": 43.3947949,
+        "lng": -79.7096192,
+    }
+    new = {"location": "POINT(-79.7096192 43.3947949)", "lat": 43.3947949, "lng": -79.7096192}
+    assert _compute_diff(existing, new) == {}

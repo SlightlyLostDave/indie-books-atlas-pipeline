@@ -1,4 +1,5 @@
 import re
+import struct
 
 import phonenumbers
 
@@ -88,3 +89,52 @@ def normalize_instagram(raw: str | None) -> str | None:
         return url_match.group(1)
     handle = raw.strip().lstrip("@")
     return handle if handle else None
+
+
+_EWKB_SRID_FLAG = 0x20000000
+
+
+def ewkb_point_to_lnglat(value: object) -> tuple[float, float] | None:
+    """Decode a PostGIS (E)WKB hex point, as Supabase returns geography columns. Never raises."""
+    if not isinstance(value, str):
+        return None
+    try:
+        raw = bytes.fromhex(value)
+        order = "<" if raw[0] == 1 else ">"
+        (geom_type,) = struct.unpack(f"{order}I", raw[1:5])
+        offset = 9 if geom_type & _EWKB_SRID_FLAG else 5
+        if geom_type & 0xFF != 1:  # not a Point
+            return None
+        lng, lat = struct.unpack(f"{order}dd", raw[offset : offset + 16])
+        return lng, lat
+    except (ValueError, IndexError, struct.error):
+        return None
+
+
+def location_unchanged(stored: object, new: object, tolerance: float = 1e-7) -> bool:
+    """
+    True when a stored location (EWKB hex or "POINT(lng lat)") is the same point as the
+    new "POINT(lng lat)" string. Used to avoid spurious location diffs every sync.
+    """
+    if stored == new:
+        return True
+    old_pt = ewkb_point_to_lnglat(stored) or _parse_wkt_point(stored)
+    new_pt = _parse_wkt_point(new)
+    if not old_pt or not new_pt:
+        return False
+    return all(abs(a - b) <= tolerance for a, b in zip(old_pt, new_pt, strict=True))
+
+
+_WKT_POINT_RE = re.compile(r"^\s*POINT\s*\(\s*(\S+)\s+(\S+)\s*\)\s*$", re.IGNORECASE)
+
+
+def _parse_wkt_point(value: object) -> tuple[float, float] | None:
+    if not isinstance(value, str):
+        return None
+    match = _WKT_POINT_RE.match(value)
+    if not match:
+        return None
+    try:
+        return float(match.group(1)), float(match.group(2))
+    except ValueError:
+        return None

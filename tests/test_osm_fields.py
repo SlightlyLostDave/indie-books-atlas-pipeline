@@ -51,9 +51,17 @@ class TestOsmElementToFields:
         tags = {"addr:province": "ON", "addr:postcode": "H2T 1X6"}
         assert osm_element_to_fields(_parsed(**tags))["province"] == "ON"
 
+    def test_province_from_coordinates_without_address_tags(self):
+        assert osm_element_to_fields(_parsed(name="Librairie"))["province"] == "QC"
+
+    def test_postal_code_beats_coordinates(self):
+        assert osm_element_to_fields(_parsed(**{"addr:postcode": "M5V 2T6"}))["province"] == "ON"
+
     def test_empty_tags(self):
         f = osm_element_to_fields({"lat": None, "lng": None, "tags": None})
         assert f["name"] is None
         assert f["location"] is None
-        for key in ("instagram", "short_description", "specialties", "province"):
+        for key in ("instagram", "short_description", "province"):
             assert f[key] is None
+        # NOT NULL column: no mapped specialties must be [], never None
+        assert f["specialties"] == []

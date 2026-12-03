@@ -188,6 +188,24 @@ class TestWikidata:
         sources = {row["source"] for row in stores_stub.inserted}
         assert sources == {"osm", "wikidata"}
 
+    def test_wikidata_province_derived_from_coordinates(self, monkeypatch):
+        stores_stub = _StoresStub()
+        bindings = [_wikidata_binding(name="Wikidata Books", lat=49.2827, lng=-123.1207)]
+        _patch_common(monkeypatch, stores_stub, wikidata_bindings=bindings)
+
+        seed.run_seed()
+
+        assert stores_stub.inserted[0]["province"] == "BC"
+
+    def test_wikidata_province_label_beats_coordinates(self, monkeypatch):
+        stores_stub = _StoresStub()
+        bindings = [_wikidata_binding(lat=49.2827, lng=-123.1207, province="Ontario")]
+        _patch_common(monkeypatch, stores_stub, wikidata_bindings=bindings)
+
+        seed.run_seed()
+
+        assert stores_stub.inserted[0]["province"] == "ON"
+
     def test_chain_name_from_wikidata_is_excluded(self, monkeypatch):
         stores_stub = _StoresStub()
         bindings = [_wikidata_binding(name="Indigo Books & Music")]

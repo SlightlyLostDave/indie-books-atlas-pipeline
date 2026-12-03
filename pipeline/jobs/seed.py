@@ -9,7 +9,7 @@ from pipeline.transforms import dedup, normalize, osm_fields, quality_score, slu
 from pipeline.utils.config import get_settings
 from pipeline.utils.excluded_stores import is_excluded
 from pipeline.utils.logging import get_logger
-from pipeline.utils.provinces import normalize_province
+from pipeline.utils.provinces import normalize_province, province_from_coordinates
 
 log = get_logger(__name__)
 
@@ -56,13 +56,16 @@ def _build_wikidata_record(binding: dict) -> dict:
 
     lat = val("lat")
     lng = val("lng")
+    lat_f = float(lat) if lat else None
+    lng_f = float(lng) if lng else None
     return {
         "name": val("itemLabel"),
-        "lat": float(lat) if lat else None,
-        "lng": float(lng) if lng else None,
+        "lat": lat_f,
+        "lng": lng_f,
         "location": f"POINT({lng} {lat})" if lat and lng else None,
         "website": normalize.normalize_website(val("website")),
-        "province": normalize_province(val("provinceLabel")),
+        "province": normalize_province(val("provinceLabel"))
+        or province_from_coordinates(lat_f, lng_f),
         "source": "wikidata",
         "is_verified": False,
         "needs_review": bool(val("closed")),
@@ -227,6 +230,8 @@ def _compute_diff(existing: dict, new: dict) -> dict:
         if key in skip or new_val is None:
             continue
         old_val = existing.get(key)
+        if key == "location" and normalize.location_unchanged(old_val, new_val):
+            continue
         if old_val != new_val:
             diff[key] = {"from": old_val, "to": new_val}
     return diff

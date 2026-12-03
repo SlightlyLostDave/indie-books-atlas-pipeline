@@ -65,6 +65,8 @@ tests/fixtures/       # static JSON for offline testing
 
 **`hours_parsed`** shape: `{ "mo": { "open": "10:00", "close": "18:00", "closed": false }, "su": { "closed": true }, ... }`. Keys: `mo tu we th fr sa su ph`. Absent key = unknown (not closed). Unparseable strings → `hours_parsed = null`, preserve `hours_raw`.
 
+**Province** is resolved in this order: explicit OSM tags (`addr:province`, `is_in:*`, …) → postal code prefix → coordinates (`province_from_coordinates`, offline point-in-polygon against `pipeline/data/ca_provinces.geojson`). Most OSM bookstores have no address tags, so the coordinate fallback is what fills province for the majority.
+
 **`stores.specialties[]`** only accepts values from the `specialty_tags` table controlled vocabulary — no free text.
 
 **Excluded stores**: `pipeline/utils/excluded_stores.py` keeps chain, university, and religious bookstores out of `seed`/`sync_osm` via `is_excluded(osm_id, name, tags)`. Matches are skipped silently (no `change_log` entry — nothing was created). It only prevents future inserts; removing an already-seeded store that now matches is a manual step.

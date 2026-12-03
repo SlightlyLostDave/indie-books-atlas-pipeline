@@ -153,3 +153,48 @@ class TestBuildAddressLines:
 
     def test_non_string_values_ignored(self):
         assert build_address_lines({"addr:street": 123}) == (None, None)
+
+
+class TestLocationComparison:
+    # Real value returned by Supabase for osm_id 385027452
+    EWKB = "0101000020E61000004727A6666AED53C05510A8A388B24540"
+
+    def test_decode_ewkb_point(self):
+        from pipeline.transforms.normalize import ewkb_point_to_lnglat
+
+        lng, lat = ewkb_point_to_lnglat(self.EWKB)
+        assert abs(lng - -79.7096192) < 1e-9 and abs(lat - 43.3947949) < 1e-9
+
+    def test_decode_plain_wkb_point(self):
+        from pipeline.transforms.normalize import ewkb_point_to_lnglat
+
+        assert ewkb_point_to_lnglat("0101000000000000000000F03F0000000000000040") == (1.0, 2.0)
+
+    def test_decode_big_endian(self):
+        from pipeline.transforms.normalize import ewkb_point_to_lnglat
+
+        assert ewkb_point_to_lnglat("00000000013FF00000000000004000000000000000") == (1.0, 2.0)
+
+    def test_decode_rejects_junk(self):
+        from pipeline.transforms.normalize import ewkb_point_to_lnglat
+
+        for value in (None, 12, "", "zz", "0101", "010200000000"):
+            assert ewkb_point_to_lnglat(value) is None
+
+    def test_same_point_ewkb_vs_wkt_is_unchanged(self):
+        from pipeline.transforms.normalize import location_unchanged
+
+        assert location_unchanged(self.EWKB, "POINT(-79.7096192 43.3947949)")
+
+    def test_moved_point_is_changed(self):
+        from pipeline.transforms.normalize import location_unchanged
+
+        assert not location_unchanged(self.EWKB, "POINT(-79.70 43.39)")
+
+    def test_wkt_vs_wkt_and_missing(self):
+        from pipeline.transforms.normalize import location_unchanged
+
+        assert location_unchanged("POINT(1 2)", "point( 1.0  2.0 )")
+        assert not location_unchanged(None, "POINT(1 2)")
+        assert not location_unchanged(self.EWKB, "garbage")
+        assert not location_unchanged(self.EWKB, "POINT(a b)")

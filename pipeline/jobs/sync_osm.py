@@ -5,7 +5,7 @@ Categorizes stores as new / changed / missing and handles each accordingly.
 
 from pipeline.db import change_log, store_sources, stores
 from pipeline.sources import osm
-from pipeline.transforms import osm_fields, quality_score, slug, specialties
+from pipeline.transforms import normalize, osm_fields, quality_score, slug, specialties
 from pipeline.utils.config import get_settings
 from pipeline.utils.excluded_stores import is_excluded
 from pipeline.utils.logging import get_logger
@@ -28,6 +28,8 @@ def _compute_diff(existing: dict, new_fields: dict) -> dict:
         if key in _PROTECTED_FIELDS or new_val is None:
             continue
         old_val = existing.get(key)
+        if key == "location" and normalize.location_unchanged(old_val, new_val):
+            continue
         if old_val != new_val:
             diff[key] = {"from": old_val, "to": new_val}
     return diff
@@ -133,7 +135,11 @@ def run_sync_osm(dry_run: bool = False) -> None:
             continue
 
         new_score = quality_score.compute_quality_score({**existing, **new_fields})
-        diff["data_quality_score"] = {"from": existing.get("data_quality_score"), "to": new_score}
+        if new_score != existing.get("data_quality_score"):
+            diff["data_quality_score"] = {
+                "from": existing.get("data_quality_score"),
+                "to": new_score,
+            }
 
         if dry_run:
             log.info("dry_run_would_update", osm_id=osm_id, fields=list(diff.keys()))
