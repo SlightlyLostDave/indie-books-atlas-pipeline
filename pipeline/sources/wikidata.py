@@ -20,11 +20,19 @@ SELECT ?item ?itemLabel ?lat ?lng ?osm_id ?website ?inception ?provinceLabel ?cl
 """
 
 
+def qid_from_binding(binding: dict) -> str | None:
+    """Extract the item QID (e.g. "Q3237901") from a SPARQL binding's ?item URI."""
+    uri = (binding.get("item") or {}).get("value") or ""
+    qid = uri.rstrip("/").rsplit("/", 1)[-1]
+    return qid or None
+
+
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=30))
 def fetch_canadian_bookstores(sparql_endpoint: str = _SPARQL_ENDPOINT) -> list[dict]:
     """
     Run SPARQL query against Wikidata and return raw binding dicts.
-    Each dict has keys matching the SELECT variables.
+    Each dict has keys matching the SELECT variables, plus "external_id" (the item QID)
+    so seed can recognise a store it has already inserted.
     """
     with httpx.Client(timeout=60.0) as client:
         response = client.get(
@@ -37,4 +45,5 @@ def fetch_canadian_bookstores(sparql_endpoint: str = _SPARQL_ENDPOINT) -> list[d
         )
         response.raise_for_status()
         data = response.json()
-        return data.get("results", {}).get("bindings", [])
+        bindings = data.get("results", {}).get("bindings", [])
+        return [{**b, "external_id": qid_from_binding(b)} for b in bindings]

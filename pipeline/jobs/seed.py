@@ -1,6 +1,8 @@
 """
 Seed job — one-time full ingest from all sources.
-Safe to re-run: uses upsert logic keyed on osm_id or (name_lower, city_lower).
+Safe to re-run: a record updates the row it was written to before, found by osm_id or,
+for non-OSM records, by the source's own id (CIBA member id, Wikidata QID) in store_sources.
+Within a run, sources are merged by osm_id or fuzzy name match (same province).
 """
 
 from pipeline.db import change_log, store_sources, stores
@@ -13,7 +15,15 @@ from pipeline.utils.provinces import normalize_province, province_from_coordinat
 
 log = get_logger(__name__)
 
-SOURCE_PRIORITY = ["manual", "ciba", "alq", "google_places", "osm", "wikidata", "community_submission"]
+SOURCE_PRIORITY = [
+    "manual",
+    "ciba",
+    "alq",
+    "google_places",
+    "osm",
+    "wikidata",
+    "community_submission",
+]
 
 
 def _priority(source: str) -> int:
@@ -116,7 +126,11 @@ def run_seed(dry_run: bool = False) -> None:
         if existing_key is not None:
             existing = record_map[existing_key]
             if _priority("ciba") < _priority(existing["source"]):
-                record_map[existing_key] = {"record": {**existing["record"], **_non_null(record)}, "raw": entry, "source": "ciba"}
+                record_map[existing_key] = {
+                    "record": {**existing["record"], **_non_null(record)},
+                    "raw": entry,
+                    "source": "ciba",
+                }
         else:
             record_map[name_city] = {"record": record, "raw": entry, "source": "ciba"}
 
@@ -152,40 +166,52 @@ def run_seed(dry_run: bool = False) -> None:
         if source_name == "ciba" and (not record.get("lat") or not record.get("lng")):
             record["needs_review"] = True
 
-        # Compute slug
-        city = record.get("city") or ""
-        province = record.get("province") or ""
-        base = slug.generate_slug(record["name"], city, province)
-        unique = slug.make_unique_slug(base, existing_slugs)
-        existing_slugs.add(unique)
-        record["slug"] = unique
-
-        # Compute quality score
-        record["data_quality_score"] = quality_score.compute_quality_score(record)
-
-        if dry_run:
-            log.info("dry_run_would_insert", name=record["name"], slug=unique)
-            inserted += 1
-            continue
-
-        # Check for existing store by osm_id
-        existing = None
-        if isinstance(key, int):
-            existing = stores.get_store_by_osm_id(key)
+        external_id = _external_id(raw_data)
+        existing = _find_existing_store(key, source_name, external_id)
 
         if existing:
+            if existing.get("source") == "manual":
+                skipped += 1
+                continue
             record["specialties"] = specialties.resolve_specialties(
                 existing.get("specialties"), record.get("specialties")
             )
+            record["data_quality_score"] = quality_score.compute_quality_score(
+                {**existing, **_non_null(record)}
+            )
             diff = _compute_diff(existing, record)
-            if diff:
-                new_values = {field: change["to"] for field, change in diff.items()}
-                stores.update_store(existing["id"], new_values)
-                change_log.write_update(existing["id"], diff, source_name)
-                updated += 1
-            else:
+            if not diff:
                 skipped += 1
+                continue
+            if dry_run:
+                log.info("dry_run_would_update", store_id=existing["id"], fields=list(diff))
+                updated += 1
+                continue
+            new_values = {field: change["to"] for field, change in diff.items()}
+            stores.update_store(existing["id"], new_values)
+            change_log.write_update(existing["id"], diff, source_name)
+            store_sources.upsert_source(
+                existing["id"],
+                source_name,
+                external_id,
+                raw_data if isinstance(raw_data, dict) else {},
+            )
+            updated += 1
         else:
+            # Slugs are only reserved for genuinely new rows
+            city = record.get("city") or ""
+            province = record.get("province") or ""
+            base = slug.generate_slug(record["name"], city, province)
+            unique = slug.make_unique_slug(base, existing_slugs)
+            existing_slugs.add(unique)
+            record["slug"] = unique
+            record["data_quality_score"] = quality_score.compute_quality_score(record)
+
+            if dry_run:
+                log.info("dry_run_would_insert", name=record["name"], slug=unique)
+                inserted += 1
+                continue
+
             inserted_row = stores.insert_store(record)
             store_id = inserted_row["id"]
             change_log.write_insert(store_id, record, source_name)
@@ -196,7 +222,7 @@ def run_seed(dry_run: bool = False) -> None:
             store_sources.upsert_source(
                 store_id,
                 source_name,
-                str(raw_data.get("external_id") or raw_data.get("osm_id") or ""),
+                external_id,
                 raw_data if isinstance(raw_data, dict) else {},
             )
             inserted += 1
@@ -204,12 +230,35 @@ def run_seed(dry_run: bool = False) -> None:
     log.info("seed_complete", inserted=inserted, updated=updated, skipped=skipped)
 
 
+def _external_id(raw_data: dict) -> str:
+    """The source's own stable id for a record (CIBA member id, Wikidata QID, OSM id)."""
+    return str(raw_data.get("external_id") or raw_data.get("osm_id") or "")
+
+
+def _find_existing_store(key: object, source_name: str, external_id: str) -> dict | None:
+    """
+    Find the row a record was written to on a previous run: by osm_id first, then by the
+    source's own id via store_sources. The second lookup is what keeps CIBA-only and
+    Wikidata-only stores (no osm_id) from being re-inserted on every run, and links a CIBA
+    store that has since gained an OSM match back to its original row.
+    """
+    if isinstance(key, int):
+        existing = stores.get_store_by_osm_id(key)
+        if existing:
+            return existing
+    if source_name == "osm":
+        return None
+    return store_sources.get_store_by_external_id(source_name, external_id)
+
+
 def _non_null(record: dict) -> dict:
     """Return only non-None fields from record."""
     return {k: v for k, v in record.items() if v is not None}
 
 
-def _find_existing_key(record_map: dict, name_city: tuple, province: str | None = None) -> object | None:
+def _find_existing_key(
+    record_map: dict, name_city: tuple, province: str | None = None
+) -> object | None:
     """Check if a (name, city) tuple is already represented in the map, exactly or fuzzily."""
     if name_city in record_map:
         return name_city
@@ -224,7 +273,15 @@ def _find_existing_key(record_map: dict, name_city: tuple, province: str | None 
 
 def _compute_diff(existing: dict, new: dict) -> dict:
     """Return {field: {from, to}} for fields that changed."""
-    skip = {"id", "created_at", "updated_at", "slug", "is_permanently_closed", "is_verified", "needs_review"}
+    skip = {
+        "id",
+        "created_at",
+        "updated_at",
+        "slug",
+        "is_permanently_closed",
+        "is_verified",
+        "needs_review",
+    }
     diff = {}
     for key, new_val in new.items():
         if key in skip or new_val is None:

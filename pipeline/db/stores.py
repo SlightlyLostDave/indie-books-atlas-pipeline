@@ -51,9 +51,7 @@ def update_store(store_id: str, fields: dict) -> dict:
     Returns updated row. Caller must write change_log.
     """
     safe = {k: v for k, v in fields.items() if k not in _IMMUTABLE_FIELDS and k != "is_verified"}
-    response = (
-        get_client().table("stores").update(safe).eq("id", store_id).execute()
-    )
+    response = get_client().table("stores").update(safe).eq("id", store_id).execute()
     return response.data[0]
 
 
@@ -72,3 +70,23 @@ def get_stores_with_google_place_id() -> list[dict]:
         .execute()
     )
     return response.data
+
+
+def get_stores_by_ids(store_ids: list[str], chunk_size: int = 100) -> list[dict]:
+    """Fetch stores by id, chunked to keep request URLs short."""
+    rows: list[dict] = []
+    for start in range(0, len(store_ids), chunk_size):
+        chunk = store_ids[start : start + chunk_size]
+        response = get_client().table("stores").select("*").in_("id", chunk).execute()
+        rows.extend(response.data)
+    return rows
+
+
+def soft_delete_store(store_id: str, deleted_at: str) -> None:
+    """
+    Mark a store deleted and release its osm_id so another row can take it.
+    Never touches is_permanently_closed. Caller must write change_log.
+    """
+    get_client().table("stores").update(
+        {"is_deleted": True, "deleted_at": deleted_at, "osm_id": None}
+    ).eq("id", store_id).execute()
